@@ -97,7 +97,10 @@ final class PadRouter: ObservableObject {
         let pads = GCController.controllers().filter { $0.extendedGamepad != nil }
         let current = GCController.current.flatMap { c in pads.contains(c) ? c : nil } ?? pads.first
         let all = (current.map { [$0] } ?? []) + pads.filter { $0 !== current }
-        let read = all.map(Self.describe)
+        let switch2 = Switch2ControllerManager.shared.connectedPadSummaries.map {
+            Controller(name: $0.name, battery: $0.battery, charging: false, gyro: true)
+        }
+        let read = all.map(Self.describe) + switch2
         if read != controllers { controllers = read }
         if read.first != controller { controller = read.first }
     }
@@ -112,6 +115,19 @@ final class PadRouter: ObservableObject {
 
     /// Reads the controllers and their batteries now (Settings › Controls on appear).
     func refreshControllers() { readController() }
+
+    /// Input snapshot from an external (non-GameController) pad such as Switch 2 BLE.
+    func externalPadChanged(_ input: PadInput) {
+        guard !handedOff else { return }
+        for b in nav.update(input, at: ProcessInfo.processInfo.systemUptime) { presses.send(b) }
+        if nav.isRepeating, clock == nil {
+            clock = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { _ in
+                MainActor.assumeIsolated { PadRouter.shared.tick() }
+            }
+        } else if !nav.isRepeating {
+            stopClock()
+        }
+    }
 
     private func changed(_ gp: GCExtendedGamepad) {
         guard !handedOff else { return }

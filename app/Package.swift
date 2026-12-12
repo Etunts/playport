@@ -180,6 +180,7 @@ let package = Package(
             exclude: ["Runtime"] + (release ? ["Dev"] : []),
             swiftSettings: release ? [.define("PLAYPORT_RELEASE")] : [],
             linkerSettings: [
+                .linkedFramework("CoreBluetooth"),
                 .linkedFramework("GameController"),
                 .linkedFramework("AVFAudio"),
                 // Gyro aim's iPhone gyro (GyroSensors.swift).

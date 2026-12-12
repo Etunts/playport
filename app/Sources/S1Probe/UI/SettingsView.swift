@@ -452,6 +452,7 @@ private struct ControlsSettings: View {
                value: store.defaults.controllerMap.mode.title, accessory: .chevron, hint: "Open") {
             AppNavigation.shared.openSettingsControllerMap()
         }
+        Switch2SettingsRows()
         GyroDefaultsRows()
         Color.clear.frame(height: 0).onAppear { router.refreshControllers() }
     }

@@ -227,6 +227,7 @@ final class HostIO {
         })
         if let k = GCKeyboard.coalesced { HostIO.log("hostio: keyboard connected \"\(k.vendorName ?? "?")\"") }
         GCController.controllers().forEach(attach(controller:))
+        Switch2ControllerManager.shared.attachToHostIO()
         GCMouse.mice().forEach(attach(mouse:))
         #if !PLAYPORT_RELEASE
         startVirtualPad()
@@ -438,7 +439,44 @@ final class HostIO {
 
     /// Every pad the guest's again, after the app's screens had them
     /// (UI/Pad/PadRouter.swift): a launch after one refused before the runtime.
-    func attachPads() { GCController.controllers().forEach(attach(controller:)) }
+    func attachPads() {
+        GCController.controllers().forEach(attach(controller:))
+        Switch2ControllerManager.shared.attachToHostIO()
+    }
+
+    /// A Nintendo Switch 2 logical pad (Switch2ControllerManager.swift) connected.
+    func attachSwitch2Pad(id: ObjectIdentifier, name: String) {
+        guard started else { return }
+        if !extended.contains(id) {
+            extended.insert(id)
+            OnScreenControls.shared.controllersChanged(extended.count)
+        }
+        guard let slot = slots.connect(id) else { return }
+        HostIO.log("hostio: controller \"\(name)\" (Switch 2 BLE) is XInput slot \(slot)")
+        padNames[slot] = name
+        logControllerMaps()
+    }
+
+    /// A Nintendo Switch 2 logical pad disconnected.
+    func detachSwitch2Pad(id: ObjectIdentifier, name: String) {
+        guard started else { return }
+        HostIO.log("hostio: controller disconnected \"\(name)\" (Switch 2 BLE)")
+        extended.remove(id)
+        defer { OnScreenControls.shared.controllersChanged(extended.count) }
+        guard let slot = slots.disconnect(id) else { return }
+        HostIO.trace.update { $0.pads[slot] = nil }
+        padNames[slot] = nil
+        loggedMaps[slot] = nil
+        Self.pads.withLock { p in Self.apply(p.mixer.physicalLeft(slot: slot), slot: slot, &p.gate) }
+        sendMixer()
+    }
+
+    /// Input snapshot from a connected Switch 2 logical pad.
+    func switch2PadChanged(id: ObjectIdentifier, input: PadInput) {
+        guard started, let slot = slots.slot(of: id) else { return }
+        menuInput(input)
+        Self.publish(PadMapping.values(input), slot: slot)
+    }
 
     private func detach(controller c: GCController) {
         HostIO.log("hostio: controller disconnected \"\(c.vendorName ?? "?")\"")

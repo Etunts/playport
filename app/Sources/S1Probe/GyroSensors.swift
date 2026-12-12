@@ -139,7 +139,12 @@ final class GyroSensors: ObservableObject {
 
     /// The gyro `s` reads now (the source row's "in use"): nil when none can be read.
     func device(for s: GyroSettings) -> GyroDevice? {
-        s.source.device(phone: motion.isDeviceMotionAvailable, controller: gyroController() != nil)
+        let hasControllerGyro = gyroController() != nil || Switch2ControllerManager.shared.hasConnectedPad
+        return s.source.device(phone: motion.isDeviceMotionAvailable, controller: hasControllerGyro)
+    }
+
+    func switch2ControllersChanged() {
+        update()
     }
 
     /// The app is active and in the foreground (HostIO's Lifecycle), or not.
@@ -201,6 +206,8 @@ final class GyroSensors: ObservableObject {
         let launch = TitleLaunch.shared
         let game = launch.titleID.map { ControlsStore.shared.gyro($0) } ?? ControlsStore.shared.gyroDefaults
         let pad = gyroController()
+        let hasSwitch2 = Switch2ControllerManager.shared.hasConnectedPad
+        let hasControllerGyro = pad != nil || hasSwitch2
         let phone = motion.isDeviceMotionAvailable
         let previewed: GyroSettings? = switch preview {
         case .game(let id)?: ControlsStore.shared.gyro(id)
@@ -210,10 +217,10 @@ final class GyroSensors: ObservableObject {
         let next = GyroRun.decide(GyroConditions(settings: game,
                                                  gameDrawing: launch.running && launch.step == .drawing && !launch.quitting,
                                                  appActive: appActive, guestHeld: guestHeld, dialog: dialog,
-                                                 phoneHasGyro: phone, controllerHasGyro: pad != nil),
+                                                 phoneHasGyro: phone, controllerHasGyro: hasControllerGyro),
                                   preview: previewed.map {
                                       GyroPreviewConditions(settings: $0, gameRunning: launch.running, appActive: previewActive,
-                                                            phoneHasGyro: phone, controllerHasGyro: pad != nil)
+                                                            phoneHasGyro: phone, controllerHasGyro: hasControllerGyro)
                                   })
         settings = if case .previewing = next, let previewed { previewed } else { game }
         feed.configure(settings)
@@ -251,7 +258,10 @@ final class GyroSensors: ObservableObject {
     }
 
     private func startSensors(_ d: GyroDevice, output o: GyroOutput, pad: GCController?, toGuest: Bool) {
-        feed.start(d, pad: d == .controller ? pad.map(ObjectIdentifier.init) : nil, toGuest: toGuest)
+        let padID: ObjectIdentifier? = d == .controller
+            ? (pad.map(ObjectIdentifier.init) ?? Switch2ControllerManager.shared.activeMotionPadID)
+            : nil
+        feed.start(d, pad: padID, toGuest: toGuest)
         let to = toGuest ? "" : " into the test area's dot (nothing to the guest)"
         switch d {
         case .phone:
@@ -260,13 +270,17 @@ final class GyroSensors: ObservableObject {
             Self.log("source phone (device motion \(Int(Self.phoneHz)) Hz, \(feed.orientation.rawValue)); output \(o.rawValue)\(to); "
                      + settings.summary)
         case .controller:
-            guard let pad, let m = pad.motion else { return }
-            controller = pad
-            if m.sensorsRequireManualActivation { m.sensorsActive = true }
-            feed.startController(m)
-            Self.log("source controller (\"\(pad.vendorName ?? "?")\", polled \(Int(GyroFeed.controllerPollHz)) Hz, gravity "
-                     + (m.hasGravityAndUserAcceleration ? "reported" : "estimated from acceleration") + "); output \(o.rawValue)\(to); "
-                     + settings.summary)
+            if let pad, let m = pad.motion {
+                controller = pad
+                if m.sensorsRequireManualActivation { m.sensorsActive = true }
+                feed.startController(m)
+                Self.log("source controller (\"\(pad.vendorName ?? "?")\", polled \(Int(GyroFeed.controllerPollHz)) Hz, gravity "
+                         + (m.hasGravityAndUserAcceleration ? "reported" : "estimated from acceleration") + "); output \(o.rawValue)\(to); "
+                         + settings.summary)
+            } else if Switch2ControllerManager.shared.hasConnectedPad {
+                controller = nil
+                Self.log("source controller (Switch 2 BLE); output \(o.rawValue)\(to); " + settings.summary)
+            }
         }
     }
 }
@@ -454,6 +468,14 @@ final class GyroFeed: @unchecked Sendable {
         p.lastTaken = time
         poll = p
         take(time: time, rate: rate, gravity: acceleration, from: .controller, fresh: fresh, gravityReported: p.motion.gravityReported)
+    }
+
+    /// An external (non-GameController) controller motion sample, such as Switch 2 BLE.
+    func takeExternalController(rate: GyroVector, gravity: GyroVector) {
+        let time = ProcessInfo.processInfo.systemUptime
+        dispatch.async { [weak self] in
+            self?.take(time: time, rate: rate, gravity: gravity, from: .controller, fresh: true, gravityReported: false)
+        }
     }
 
     /// A sensor's sample in its own frame, on the queue: taken while its device runs (and no `gyro:` script does).
